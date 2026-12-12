@@ -1,0 +1,14 @@
+{
+	"admin/services/educnt": {
+		"title": "Campus Auth",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "educnt/main"
+		},
+		"depends": {
+			"acl": [ "luci-app-educnt" ],
+			"uci": { "educnt": true }
+		}
+	}
+}

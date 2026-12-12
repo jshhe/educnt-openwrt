@@ -29,13 +29,24 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Lint scripts
+      - name: Lint scripts and LuCI assets
         run: |
           set -e
-          if head -c 3 package/educnt/files/educnt.uc | od -An -tx1 | grep -qi 'ef bb bf'; then
-            echo "::error file=package/educnt/files/educnt.uc::UTF-8 BOM detected"
-            exit 1
-          fi
+          for f in package/educnt/files/* \
+                   package/luci-app-educnt/Makefile \
+                   package/luci-app-educnt/root/usr/share/rpcd/ucode/luci.educnt \
+                   package/luci-app-educnt/root/usr/share/luci/menu.d/*.json \
+                   package/luci-app-educnt/root/usr/share/rpcd/acl.d/*.json \
+                   package/luci-app-educnt/htdocs/luci-static/resources/view/educnt/*.js \
+                   package/luci-app-educnt/po/templates/*.pot \
+                   package/luci-app-educnt/po/zh_Hans/*.po; do
+            [ -f "$f" ] || continue
+            if head -c 3 "$f" | od -An -tx1 | grep -qi 'ef bb bf'; then
+              echo "::error file=$f::UTF-8 BOM detected"
+              exit 1
+            fi
+          done
+
           for f in package/educnt/files/90-educnt \
                    package/educnt/files/daemon.sh \
                    package/educnt/files/educnt \
@@ -44,10 +55,23 @@ jobs:
             sh -n "$f"
           done
 
+          for f in package/luci-app-educnt/root/usr/share/luci/menu.d/*.json \
+                   package/luci-app-educnt/root/usr/share/rpcd/acl.d/*.json; do
+            python3 -m json.tool "$f" >/dev/null
+          done
+
+          for f in package/luci-app-educnt/htdocs/luci-static/resources/view/educnt/*.js; do
+            node --check "$f"
+          done
+
+          if command -v msgfmt >/dev/null 2>&1; then
+            msgfmt --check-format -o /dev/null package/luci-app-educnt/po/zh_Hans/educnt.po
+          fi
+
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential rsync zstd wget
+          sudo apt-get install -y build-essential rsync zstd wget gawk file gettext
 
       - name: Download SDK
         run: |
@@ -71,20 +95,48 @@ jobs:
         run: |
           SDK_DIR=$(find . -maxdepth 1 -type d -name 'openwrt-sdk-*' | head -n 1)
           cd "$SDK_DIR"
-          echo "CONFIG_PACKAGE_educnt=m" >> .config
+          cat >> .config <<'EOF'
+          CONFIG_PACKAGE_educnt=m
+          CONFIG_PACKAGE_luci-app-educnt=m
+          CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_PACKAGE_luci-i18n-educnt-zh-cn=m
+          EOF
           make defconfig
+          grep -q '^CONFIG_PACKAGE_educnt=m' .config
+          grep -q '^CONFIG_PACKAGE_luci-app-educnt=m' .config
+          grep -q '^CONFIG_PACKAGE_luci-i18n-educnt-zh-cn=m' .config
 
-      - name: Build package
+      - name: Build packages
         run: |
           SDK_DIR=$(find . -maxdepth 1 -type d -name 'openwrt-sdk-*' | head -n 1)
           cd "$SDK_DIR"
           make package/educnt/compile V=s -j"$(nproc)"
+          make package/luci-app-educnt/compile V=s -j"$(nproc)"
 
       - name: Collect artifacts
         run: |
           mkdir -p out
-          find . -type f -path './openwrt-sdk-*/bin/packages/*' \( -name 'educnt*.ipk' -o -name 'educnt*.apk' \) -exec cp {} out/ \;
-          ls -l out
+          find ./openwrt-sdk-*/bin/packages -type f \
+            \( -name 'educnt*.ipk' -o -name 'educnt*.apk' \
+               -o -name 'luci-*educnt*.ipk' -o -name 'luci-*educnt*.apk' \) \
+            -exec cp {} out/ \;
+          ls -la out
+          for prefix in educnt luci-app-educnt luci-i18n-educnt-zh-cn; do
+            if ! find out -maxdepth 1 -type f \( -name "${prefix}_*_all.ipk" -o -name "${prefix}-*.apk" \) | grep -q .; then
+              echo "::error::Missing expected arch-independent package artifact for ${prefix}"
+              exit 1
+            fi
+          done
+          APK_BIN=$(find ./openwrt-sdk-*/staging_dir/host/bin -maxdepth 1 -name apk -type f 2>/dev/null | head -n 1 || true)
+          if [ -n "$APK_BIN" ]; then
+            for f in out/*.apk; do
+              [ -f "$f" ] || continue
+              if ! "$APK_BIN" adbdump "$f" | grep -q 'arch: noarch'; then
+                echo "::error::Expected arch: noarch in $f"
+                exit 1
+              fi
+            done
+          fi
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7

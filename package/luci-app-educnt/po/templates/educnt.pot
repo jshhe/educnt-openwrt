@@ -1,0 +1,353 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8"
+
+msgid "1. Account & Portal"
+msgstr ""
+
+msgid "2. Authentication Interfaces"
+msgstr ""
+
+msgid "24-hour time format, e.g. 04:30."
+msgstr ""
+
+msgid "3. Keepalive & Scheduled Re-auth"
+msgstr ""
+
+msgid "AC ID"
+msgstr ""
+
+msgid "Action failed: %s"
+msgstr ""
+
+msgid "Actions"
+msgstr ""
+
+msgid "Already online"
+msgstr ""
+
+msgid "Authentication Log"
+msgstr ""
+
+msgid "Authentication test failed: %s"
+msgstr ""
+
+msgid "Auto-auth on Interface Events"
+msgstr ""
+
+msgid "Automatically check and authenticate on interface up (ifup) and mwan3 disconnect events."
+msgstr ""
+
+msgid "Campus Auth"
+msgstr ""
+
+msgid "Campus Auth Setup Wizard"
+msgstr ""
+
+msgid "Campus Auth is not configured yet."
+msgstr ""
+
+msgid "Campus network (SRUN) multi-WAN authentication and keepalive management."
+msgstr ""
+
+msgid "Campus network account (student or staff ID)."
+msgstr ""
+
+msgid "Campus network account password. Stored with mode 600 permissions."
+msgstr ""
+
+msgid "Cancel"
+msgstr ""
+
+msgid "Check All"
+msgstr ""
+
+msgid "Check Interval (minutes)"
+msgstr ""
+
+msgid "Clear Log"
+msgstr ""
+
+msgid "Close"
+msgstr ""
+
+msgid "Configuration saved and applied, but authentication failed (%d failed). Check credentials or portal reachability."
+msgstr ""
+
+msgid "Configuration saved and applied."
+msgstr ""
+
+msgid "Configuration saved and applied. %d succeeded, %d failed."
+msgstr ""
+
+msgid "Configuration saved and applied. All %d interface(s) are authenticated."
+msgstr ""
+
+msgid "Configuration saved, but service reload failed: %s"
+msgstr ""
+
+msgid "Configure your campus network account, authentication interfaces, and keepalive schedule in one step. Network, firewall, and mwan3 settings will not be modified."
+msgstr ""
+
+msgid "Credentials not configured"
+msgstr ""
+
+msgid "Daily Re-auth Time (HH:MM)"
+msgstr ""
+
+msgid "Daily Scheduled Re-auth"
+msgstr ""
+
+msgid "Device"
+msgstr ""
+
+msgid "Device not found"
+msgstr ""
+
+msgid "Domain Suffix"
+msgstr ""
+
+msgid "Enable"
+msgstr ""
+
+msgid "Enable Keepalive Daemon"
+msgstr ""
+
+msgid "Enable campus network authentication service and interface event triggers."
+msgstr ""
+
+msgid "Enter a valid 24-hour time in HH:MM format (e.g. 04:30)."
+msgstr ""
+
+msgid "Expand to load recent logs."
+msgstr ""
+
+msgid "Failed"
+msgstr ""
+
+msgid "Failed to apply configuration: %s"
+msgstr ""
+
+msgid "Failed to clear log: %s"
+msgstr ""
+
+msgid "Failed to get portal challenge"
+msgstr ""
+
+msgid "Failed to read log: %s"
+msgstr ""
+
+msgid "Failure Retry Count"
+msgstr ""
+
+msgid "General"
+msgstr ""
+
+msgid "Grant access to Campus Auth (educnt)"
+msgstr ""
+
+msgid "IPv4"
+msgstr ""
+
+msgid "Interface"
+msgstr ""
+
+msgid "Interfaces"
+msgstr ""
+
+msgid "Interval between periodic connectivity checks. Set to 0 to disable periodic checks."
+msgstr ""
+
+msgid "Invalid portal URL (must start with https://)"
+msgstr ""
+
+msgid "Keepalive"
+msgstr ""
+
+msgid "Keepalive Daemon: Not Running"
+msgstr ""
+
+msgid "Keepalive Daemon: Running"
+msgstr ""
+
+msgid "Keepalive Daemon: Running (PID %d)"
+msgstr ""
+
+msgid "Keepalive Daemon: Stopped"
+msgstr ""
+
+msgid "Launch Setup Wizard"
+msgstr ""
+
+msgid "Link Down"
+msgstr ""
+
+msgid "Log cleared."
+msgstr ""
+
+msgid "Log is empty."
+msgstr ""
+
+msgid "Logged out"
+msgstr ""
+
+msgid "Login"
+msgstr ""
+
+msgid "Login failed"
+msgstr ""
+
+msgid "Login successful"
+msgstr ""
+
+msgid "Logout"
+msgstr ""
+
+msgid "Logout failed"
+msgstr ""
+
+msgid "Maximum consecutive login retry attempts when an interface is detected offline."
+msgstr ""
+
+msgid "Message"
+msgstr ""
+
+msgid "No IPv4 address"
+msgstr ""
+
+msgid "No interfaces configured yet. Click Setup Wizard to configure."
+msgstr ""
+
+msgid "No matching interface configured"
+msgstr ""
+
+msgid "No response from backend."
+msgstr ""
+
+msgid "Not logged in"
+msgstr ""
+
+msgid "Offline"
+msgstr ""
+
+msgid "Online"
+msgstr ""
+
+msgid "Online Devices"
+msgstr ""
+
+msgid "Online verification failed"
+msgstr ""
+
+msgid "Operation completed."
+msgstr ""
+
+msgid "Optional carrier suffix appended to username (leave empty if unused)."
+msgstr ""
+
+msgid "Password"
+msgstr ""
+
+msgid "Password is required when authentication is enabled."
+msgstr ""
+
+msgid "Please select at least one interface."
+msgstr ""
+
+msgid "Portal AC ID parameter (usually 1)."
+msgstr ""
+
+msgid "Portal URL"
+msgstr ""
+
+msgid "Portal URL is required."
+msgstr ""
+
+msgid "Portal URL must start with https:// and contain a valid host."
+msgstr ""
+
+msgid "Portal request failed"
+msgstr ""
+
+msgid "Portal: %s"
+msgstr ""
+
+msgid "Proactively logout and re-login once daily to avoid session timeouts."
+msgstr ""
+
+msgid "Re-authentication failed"
+msgstr ""
+
+msgid "Re-authentication successful"
+msgstr ""
+
+msgid "Reauth"
+msgstr ""
+
+msgid "Reauth All"
+msgstr ""
+
+msgid "Refresh"
+msgstr ""
+
+msgid "Refresh Log"
+msgstr ""
+
+msgid "Result"
+msgstr ""
+
+msgid "Run background keepalive daemon for periodic connectivity checks and scheduled re-authentication."
+msgstr ""
+
+msgid "SRUN portal HTTPS address."
+msgstr ""
+
+msgid "Save & Test Login"
+msgstr ""
+
+msgid "Saving configuration and reloading service…"
+msgstr ""
+
+msgid "Select WAN interfaces to authenticate. Network, firewall, and mwan3 configurations are never modified."
+msgstr ""
+
+msgid "Setup Wizard"
+msgstr ""
+
+msgid "Status"
+msgstr ""
+
+msgid "Status query failed"
+msgstr ""
+
+msgid "Status unavailable: %s"
+msgstr ""
+
+msgid "Student or staff ID"
+msgstr ""
+
+msgid "Success"
+msgstr ""
+
+msgid "Testing campus network authentication…"
+msgstr ""
+
+msgid "Traffic"
+msgstr ""
+
+msgid "Unknown error"
+msgstr ""
+
+msgid "Unknown operation"
+msgstr ""
+
+msgid "Use the Setup Wizard to enter your account, choose WAN interfaces, and enable keepalive."
+msgstr ""
+
+msgid "Username"
+msgstr ""
+
+msgid "Username is required when authentication is enabled."
+msgstr ""
+
+msgid "Validating settings…"
+msgstr ""

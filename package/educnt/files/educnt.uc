@@ -1,18 +1,23 @@
 #!/usr/bin/ucode
 // educnt - OpenWrt 校园网（深澜 SRUN）自动登录工具
-// 纯 ucode 实现，无 Node.js / 无浏览器依赖；仅需 curl 用于按网卡绑定源地址。
+// 纯 ucode + curl 实现，基于标准 OpenWrt UCI / ubus，无 Node.js / 浏览器依赖。
 //
 // 用法：
+//   educnt [选项] <命令> [线路]
 //   educnt status           查看各线路在线状态
 //   educnt login            未在线则登录（默认）
 //   educnt logout           注销
 //   educnt reauth           先注销再登录（推荐定时任务使用）
-//   educnt login wan        只操作某一条逻辑线路（wan / wanb / wanc）
+//   educnt check            仅在掉线时补登录
+//   educnt routing          重建门户源地址分流路由
+//   educnt -j status        以 JSON 格式输出结果
 //   educnt -v ...           输出调试信息
 
 'use strict';
 
 let fs = require('fs');
+let uci = require('uci');
+let ubus = require('ubus');
 let digest = null;
 try {
 	digest = require('digest');
@@ -20,13 +25,20 @@ try {
 	// OpenWrt 标准镜像通过 ucode-mod-digest 提供；精简运行时可退回 openssl
 }
 
-const CONF_PATH = getenv('EDUCNT_CONF') || '/etc/educnt.conf';
 const LOG_PATH = '/tmp/educnt.log';
+const LOG_OLD_PATH = '/tmp/educnt.log.1';
+const LOG_MAX_BYTES = 131072;
+const LOCK_DIR = '/var/lock';
+const AUTH_LOCK_PATH = '/var/lock/educnt.lock';
+const ROUTE_LOCK_PATH = '/var/lock/educnt-routing.lock';
 const DEFAULT_PORTAL = 'https://xyw.hainanu.edu.cn';
+const HAINANU_PORTAL_HOST = 'xyw.hainanu.edu.cn';
+const HAINANU_FALLBACK_IP = '210.37.41.66';
 
 // ---------------------------------------------------------------- 基础工具
 
 let DEBUG = false;
+let JSON_MODE = false;
 
 function now_str() {
 	let lt = localtime(time());
@@ -36,17 +48,35 @@ function now_str() {
 
 function logmsg(level, msg) {
 	let line = sprintf('[%s] [%s] %s\n', now_str(), level, msg);
+	let can_write = true;
 	try {
 		let st = fs.lstat(LOG_PATH);
-		if (st && st.type == 'link')
-			return;
-		fs.chmod(LOG_PATH, 384);
+		if (st) {
+			if (st.type != 'file') {
+				can_write = false;
+			} else if (st.size > LOG_MAX_BYTES) {
+				let st_old = fs.lstat(LOG_OLD_PATH);
+				if (!st_old || st_old.type == 'file') {
+					fs.rename(LOG_PATH, LOG_OLD_PATH);
+					fs.chmod(LOG_OLD_PATH, 384);
+				}
+			} else {
+				fs.chmod(LOG_PATH, 384);
+			}
+		}
 	} catch (e) { }
-	try {
-		let f = fs.open(LOG_PATH, 'a', 384);
-		f.write(line);
-		f.close();
-	} catch (e) { }
+	if (can_write) {
+		try {
+			let f = fs.open(LOG_PATH, 'a', 384);
+			if (f) {
+				f.write(line);
+				f.close();
+				let st = fs.lstat(LOG_PATH);
+				if (st && st.type == 'file')
+					fs.chmod(LOG_PATH, 384);
+			}
+		} catch (e) { }
+	}
 	warn(line);
 }
 
@@ -55,8 +85,51 @@ function dbg(msg) {
 		logmsg('DBG', msg);
 }
 
+function emit_json(obj) {
+	printf('%J\n', obj);
+}
+
 function shellquote(s) {
 	return "'" + replace('' + s, "'", "'\\''") + "'";
+}
+
+function nz(v, fallback) {
+	if (v == null || v == '')
+		return fallback;
+	return v;
+}
+
+function acquire_lock(path) {
+	try {
+		fs.mkdir(LOCK_DIR, 493);
+	} catch (e) { }
+	let f = null;
+	try {
+		f = fs.open(path, 'a+e', 384);
+	} catch (e) {
+		f = null;
+	}
+	if (!f) {
+		dbg('无法打开锁文件: ' + path);
+		return null;
+	}
+	if (!f.lock('x')) {
+		dbg('获取文件锁失败: ' + path);
+		f.close();
+		return null;
+	}
+	return f;
+}
+
+function release_lock(f) {
+	if (!f)
+		return;
+	try {
+		f.lock('u');
+	} catch (e) { }
+	try {
+		f.close();
+	} catch (e) { }
 }
 
 function sha1_hex(s) {
@@ -66,28 +139,35 @@ function sha1_hex(s) {
 	// 没有 ucode-mod-digest 时的兼容路径（需要 openssl 命令）
 	let p = fs.popen("printf %s " + shellquote(s) +
 		" | openssl dgst -sha1 2>/dev/null | sed 's/^.*= //'");
-	let out = p.read('all');
-	p.close();
+	let out = p ? p.read('all') : null;
+	if (p)
+		p.close();
 	out = (out == null) ? '' : trim(out);
 	if (out == '')
 		logmsg('ERR', '缺少 digest 模块，且 openssl dgst -sha1 不可用');
 	return out;
 }
 
-function nz(v, fallback) {
-	if (v == null || v == '')
-		return fallback;
-	return v;
+// 只允许 https，避免凭据材料走明文
+function normalize_portal(raw) {
+	let p = trim(nz(raw, DEFAULT_PORTAL));
+	while (length(p) > 8 && substr(p, length(p) - 1, 1) == '/')
+		p = substr(p, 0, length(p) - 1);
+	if (substr(p, 0, 8) != 'https://' || length(p) <= 8 || substr(p, 8, 1) == '-' || match(p, /\s/))
+		return null;
+	return p;
 }
 
-// 只允许 https，避免凭据材料走明文
-function portal_url(conf) {
-	let p = nz(conf.PORTAL, DEFAULT_PORTAL);
-	if (substr(p, 0, 8) != 'https://' || substr(p, 8, 1) == '-') {
-		logmsg('ERR', 'PORTAL 必须是以 https:// 开头的地址');
-		exit(2);
+function is_valid_ipv4(s) {
+	if (s == null || !match(s, /^[0-9]{1,3}(\.[0-9]{1,3}){3}$/))
+		return false;
+	let parts = split(s, '.');
+	for (let i = 0; i < 4; i++) {
+		let n = +parts[i];
+		if (n < 0 || n > 255)
+			return false;
 	}
-	return p;
+	return true;
 }
 
 function json_escape(s) {
@@ -105,38 +185,117 @@ function json_escape(s) {
 	return out;
 }
 
-// 读取 "KEY='value'" 形式的配置文件
+// ---------------------------------------------------------------- 配置与接口解析
+
 function load_conf() {
-	let conf = {};
-	let raw;
-	try {
-		raw = fs.readfile(CONF_PATH);
-	} catch (e) {
-		logmsg('ERR', '无法读取配置 ' + CONF_PATH + ': ' + e);
-		exit(2);
-	}
-	let lines = split(raw, '\n');
-	for (let i = 0; i < length(lines); i++) {
-		let line = trim(lines[i]);
-		if (line == '' || substr(line, 0, 1) == '#')
-			continue;
-		let pos = index(line, '=');
-		if (pos < 0)
-			continue;
-		let key = trim(substr(line, 0, pos));
-		let val = trim(substr(line, pos + 1));
-		if (length(val) >= 2) {
-			let q = substr(val, 0, 1);
-			if ((q == "'" || q == '"') && substr(val, length(val) - 1, 1) == q) {
-				val = substr(val, 1, length(val) - 2);
-				// educnt-setup 按 shell 单引号规则写入：'a'\''b'
-				if (q == "'")
-					val = replace(val, "'\\''", "'");
+	let dir = getenv('EDUCNT_UCI_DIR');
+	let cursor = dir ? uci.cursor(dir) : uci.cursor();
+	let enabled_raw = cursor.get('educnt', 'main', 'enabled');
+	let username = '' + nz(cursor.get('educnt', 'main', 'username'), '');
+	let password = '' + nz(cursor.get('educnt', 'main', 'password'), '');
+	let ac_id = '' + nz(cursor.get('educnt', 'main', 'ac_id'), '1');
+	let portal = '' + nz(cursor.get('educnt', 'main', 'portal'), DEFAULT_PORTAL);
+	let domain = '' + nz(cursor.get('educnt', 'main', 'domain'), '');
+	let raw_ifaces = cursor.get('educnt', 'main', 'interface');
+
+	let ifaces = [];
+	let seen = {};
+	let add_iface = function(val) {
+		if (val == null)
+			return;
+		let toks = split(trim('' + val), /\s+/);
+		for (let i = 0; i < length(toks); i++) {
+			let tok = toks[i];
+			if (tok != '' && match(tok, /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) && !seen[tok]) {
+				seen[tok] = true;
+				push(ifaces, tok);
 			}
 		}
-		conf[key] = val;
+	};
+	if (type(raw_ifaces) == 'array') {
+		for (let i = 0; i < length(raw_ifaces); i++)
+			add_iface(raw_ifaces[i]);
+	} else if (raw_ifaces != null) {
+		add_iface(raw_ifaces);
 	}
-	return conf;
+	if (length(ifaces) == 0)
+		ifaces = ['wan'];
+
+	return {
+		enabled: (enabled_raw == '1' || enabled_raw == 'true' || enabled_raw === true),
+		configured: (username != '' && password != ''),
+		username: username,
+		password: password,
+		ac_id: ac_id,
+		portal: portal,
+		domain: domain,
+		interfaces: ifaces
+	};
+}
+
+function iface_ip(dev) {
+	if (dev == null || dev == '')
+		return null;
+	let p = fs.popen('ip -4 addr show dev ' + shellquote(dev) + ' 2>/dev/null');
+	if (!p)
+		return null;
+	let out = p.read('all');
+	p.close();
+	if (out == null)
+		return null;
+	let lines = split(out, '\n');
+	for (let i = 0; i < length(lines); i++) {
+		let line = lines[i];
+		let pos = index(line, 'inet ');
+		if (pos < 0)
+			continue;
+		let rest = substr(line, pos + 5);
+		let sp = index(rest, '/');
+		if (sp < 0)
+			continue;
+		return substr(rest, 0, sp);
+	}
+	return null;
+}
+
+function resolve_targets(ifaces) {
+	let conn = null;
+	try {
+		conn = ubus.connect();
+	} catch (e) {
+		conn = null;
+	}
+	let out = [];
+	for (let i = 0; i < length(ifaces); i++) {
+		let iface = ifaces[i];
+		let st = null;
+		if (conn) {
+			try {
+				st = conn.call('network.interface.' + iface, 'status');
+			} catch (e) {
+				st = null;
+			}
+		}
+		let up = !!(st && st.up);
+		let dev = st ? nz(st.l3_device, nz(st.device, null)) : null;
+		let ip = null;
+		if (st && type(st['ipv4-address']) == 'array' && length(st['ipv4-address']) > 0 && st['ipv4-address'][0])
+			ip = nz(st['ipv4-address'][0].address, null);
+		if (ip == null && dev != null)
+			ip = iface_ip(dev);
+		push(out, {
+			iface: iface,
+			dev: dev,
+			ip: ip,
+			up: up
+		});
+	}
+	if (conn) {
+		try {
+			conn.disconnect();
+		} catch (e) { }
+	}
+	return out;
 }
 
 // ---------------------------------------------------------------- 加密原语
@@ -364,28 +523,45 @@ function b64_custom(bytes) {
 	return out;
 }
 
-// ---------------------------------------------------------------- 网络
+// ---------------------------------------------------------------- 网络与路由
 
 function http_get(dev, url, params) {
-	let cmd = sprintf("curl -4 -sS --proto '=https' --connect-timeout 5 --max-time %d --interface %s -G %s",
+	let curl_cmd = sprintf("curl -4 -sS --proto '=https' --connect-timeout 5 --max-time %d --interface %s -G %s",
 		12, shellquote(dev), shellquote(url));
 	if (params) {
 		let ks = keys(params);
 		for (let i = 0; i < length(ks); i++) {
 			let k = ks[i];
-			cmd += ' --data-urlencode ' + shellquote(k + '=' + params[k]);
+			curl_cmd += ' --data-urlencode ' + shellquote(k + '=' + params[k]);
 		}
 	}
-	cmd += ' 2>/dev/null';
+	let cmd = 'exec 3>&1; err=$(' + curl_cmd + ' 2>&1 1>&3); rc=$?; ' +
+		'[ "$rc" -ne 0 ] && printf "__EDUCNT_ERR__:%s" "$err" >&3; exit "$rc"';
 	dbg(sprintf('HTTP %s %s', dev, url));
 	for (let attempt = 0; attempt < 3; attempt++) {
 		let p = fs.popen(cmd);
-		let out = p.read('all');
-		let rc = p.close();
+		let out = p ? p.read('all') : null;
+		let rc = p ? p.close() : -1;
 		if (rc == 0 && out != null && out != '')
 			return out;
-		dbg(sprintf('HTTP 第 %d 次失败 (rc=%s)，重试', attempt + 1, rc));
-		sleep(2000);
+		let detail = '';
+		if (rc != 0 && out != null && out != '') {
+			let pos = index(out, '__EDUCNT_ERR__:');
+			if (pos >= 0)
+				detail = trim(substr(out, pos + 15));
+			detail = replace(detail, /[\r\n]+/g, ' ');
+			detail = replace(detail, /\?[^\s'"]*/g, '?<redacted>');
+			if (length(detail) > 200)
+				detail = substr(detail, 0, 200) + '...';
+		}
+		if (attempt < 2) {
+			dbg(sprintf('HTTP 第 %d 次失败 (rc=%s%s)，重试',
+				attempt + 1, rc, detail != '' ? ', ' + detail : ''));
+			sleep(2000);
+		} else {
+			dbg(sprintf('HTTP 第 %d 次失败 (rc=%s%s)',
+				attempt + 1, rc, detail != '' ? ', ' + detail : ''));
+		}
 	}
 	return null;
 }
@@ -401,93 +577,161 @@ function unwrap_jsonp(s) {
 	try {
 		return json(body);
 	} catch (e) {
-		dbg('JSON parse failed: ' + body);
+		dbg('JSON parse failed');
 		return null;
 	}
 }
 
-function iface_ip(dev) {
-	let p = fs.popen("ip -4 addr show dev " + shellquote(dev) + " 2>/dev/null");
-	let out = p.read('all');
-	p.close();
-	if (out == null)
-		return null;
-	let lines = split(out, '\n');
-	for (let i = 0; i < length(lines); i++) {
-		let line = lines[i];
-		let pos = index(line, 'inet ');
-		if (pos < 0)
-			continue;
-		let rest = substr(line, pos + 5);
-		let sp = index(rest, '/');
-		if (sp < 0)
-			continue;
-		return substr(rest, 0, sp);
-	}
-	return null;
-}
-
-// 确保本机发往门户的包按绑定的源地址走对应 WAN 表，避免被 mwan3 改写到已在线的其他 WAN
-function ensure_routing(targets, portal) {
+function resolve_portal_ips(portal) {
 	let host = replace(portal, /^https?:\/\//, '');
 	let slash = index(host, '/');
 	if (slash >= 0) host = substr(host, 0, slash);
 	let colon = index(host, ':');
 	if (colon >= 0) host = substr(host, 0, colon);
+	host = trim(host);
 
+	if (is_valid_ipv4(host))
+		return [host];
+
+	let ips = [];
+	let seen = {};
 	let p = fs.popen('nslookup ' + shellquote(host) + ' 2>/dev/null');
-	let out = p.read('all');
-	p.close();
-	let portal_ips = ['210.37.41.66'];
+	let out = p ? p.read('all') : null;
+	if (p)
+		p.close();
 	if (out != null) {
 		let seen_name = false;
 		let lines = split(out, '\n');
 		for (let i = 0; i < length(lines); i++) {
 			let l = trim(lines[i]);
-			if (substr(l, 0, 5) == 'Name:')
+			if (substr(l, 0, 5) == 'Name:') {
 				seen_name = true;
-			else if (seen_name && match(l, /^Address( [0-9]+)?:/)) {
-				// BusyBox big resolver: "Address: 1.2.3.4"
-				// 小号 BusyBox / bind-utils: "Address 1: 1.2.3.4"
-				let a = trim(substr(l, index(l, ':') + 1));
-				if (index(a, ':') < 0 && index(a, '.') >= 0)
-					push(portal_ips, a);
+			} else if (seen_name && match(l, /^Address(\s+[0-9]+)?:/)) {
+				let rest = trim(substr(l, index(l, ':') + 1));
+				let tok = split(rest, /\s+/)[0];
+				if (is_valid_ipv4(tok) && !seen[tok]) {
+					seen[tok] = true;
+					push(ips, tok);
+				}
 			}
 		}
 	}
+	if (length(ips) == 0 && lc(host) == HAINANU_PORTAL_HOST)
+		push(ips, HAINANU_FALLBACK_IP);
+	return ips;
+}
+
+function discover_mwan3_tables() {
+	let default_tbl = {};
+	let any_tbl = {};
+	for (let t = 1; t <= 16; t++) {
+		let p = fs.popen(sprintf('ip -4 route show table %d 2>/dev/null', t));
+		if (!p)
+			continue;
+		let out = p.read('all');
+		p.close();
+		if (out == null || out == '')
+			continue;
+		let lines = split(out, '\n');
+		for (let i = 0; i < length(lines); i++) {
+			let line = trim(lines[i]);
+			if (line == '')
+				continue;
+			let toks = split(line, /\s+/);
+			for (let j = 0; j + 1 < length(toks); j++) {
+				if (toks[j] == 'dev') {
+					let d = toks[j + 1];
+					if (toks[0] == 'default' && default_tbl[d] == null)
+						default_tbl[d] = t;
+					if (any_tbl[d] == null)
+						any_tbl[d] = t;
+					break;
+				}
+			}
+		}
+	}
+	return { default_tbl: default_tbl, any_tbl: any_tbl };
+}
+
+function read_managed_rules(min_pref, max_pref) {
+	let rules = {};
+	let p = fs.popen('ip -4 rule show 2>/dev/null');
+	if (!p)
+		return rules;
+	let out = p.read('all');
+	p.close();
+	if (out == null)
+		return rules;
+	let lines = split(out, '\n');
+	for (let i = 0; i < length(lines); i++) {
+		let m = match(trim(lines[i]), /^([0-9]+):\s+(.*)$/);
+		if (!m)
+			continue;
+		let pref = +m[1];
+		if (pref < min_pref || pref >= max_pref)
+			continue;
+		if (!rules[pref])
+			rules[pref] = [];
+		let rm = match(m[2], /^from\s+(\S+)\s+lookup\s+(\S+)$/);
+		push(rules[pref], rm ? { from: rm[1], tbl: rm[2] } : { from: null, tbl: null });
+	}
+	return rules;
+}
+
+// 确保本机发往门户的包按绑定的源地址走对应 WAN 表，避免被 mwan3 改写到已在线的其他 WAN
+function ensure_routing(targets, portal) {
+	let lock = acquire_lock(ROUTE_LOCK_PATH);
+
+	let portal_ips = resolve_portal_ips(portal);
 	for (let i = 0; i < length(portal_ips); i++) {
-		let cmd = 'ipset add mwan3_custom_ipv4 ' + shellquote(portal_ips[i]) + ' -exist 2>/dev/null';
-		let h = fs.popen(cmd);
-		h.read('all');
-		h.close();
+		let h = fs.popen('ipset add mwan3_custom_ipv4 ' + shellquote(portal_ips[i]) + ' -exist 2>/dev/null');
+		if (h) {
+			h.read('all');
+			h.close();
+		}
 	}
 
-	// 为每条线路建立高优先级源地址策略路由（pref 510+i）
-	// 不再假设 table = i+1，而是按设备名在 mwan3 的 table 1..16 中查找
+	let tables = discover_mwan3_tables();
+	let slot_count = (length(targets) > 16) ? length(targets) : 16;
+	let min_pref = 510;
+	let max_pref = min_pref + slot_count;
+	let existing = read_managed_rules(min_pref, max_pref);
+
+	let desired = {};
 	for (let i = 0; i < length(targets); i++) {
-		let dev = targets[i].dev;
-		let ip = iface_ip(dev);
-		if (ip == null)
+		let t = targets[i];
+		let pref = min_pref + i;
+		if (t.dev == null || t.ip == null)
 			continue;
-		let tbl = null;
-		for (let t = 1; t <= 16; t++) {
-			let q = fs.popen(sprintf('ip -4 route show table %d 2>/dev/null | grep -q %s',
-				t, shellquote('dev ' + dev)));
-			q.read('all');
-			if (q.close() == 0) {
-				tbl = t;
-				break;
-			}
-		}
+		let tbl = (tables.default_tbl[t.dev] != null) ? tables.default_tbl[t.dev] : tables.any_tbl[t.dev];
 		if (tbl == null)
 			continue;
-		let pref = 510 + i;
-		let cmd = sprintf('ip rule del pref %d 2>/dev/null; ip rule add from %s lookup %d pref %d 2>/dev/null',
-			pref, shellquote(ip), tbl, pref);
-		let h = fs.popen(cmd);
-		h.read('all');
-		h.close();
+		desired[pref] = { ip: t.ip, tbl: '' + tbl };
 	}
+
+	for (let pref = min_pref; pref < max_pref; pref++) {
+		let cur = existing[pref];
+		let want = desired[pref];
+		if (want != null) {
+			if (cur != null && length(cur) == 1 && cur[0].from == want.ip && cur[0].tbl == want.tbl)
+				continue;
+			let del_n = cur ? length(cur) : 0;
+			for (let k = 0; k < del_n; k++) {
+				let hd = fs.popen(sprintf('ip -4 rule del pref %d 2>/dev/null', pref));
+				if (hd) { hd.read('all'); hd.close(); }
+			}
+			let ha = fs.popen(sprintf('ip -4 rule add from %s lookup %s pref %d 2>/dev/null',
+				shellquote(want.ip), shellquote(want.tbl), pref));
+			if (ha) { ha.read('all'); ha.close(); }
+		} else if (cur != null && length(cur) > 0) {
+			for (let k = 0; k < length(cur); k++) {
+				let hd = fs.popen(sprintf('ip -4 rule del pref %d 2>/dev/null', pref));
+				if (hd) { hd.read('all'); hd.close(); }
+			}
+		}
+	}
+
+	release_lock(lock);
 }
 
 // ---------------------------------------------------------------- 认证流程
@@ -511,23 +755,36 @@ function get_challenge(dev, ip, username, portal) {
 	return ch;
 }
 
-function do_login(conf, target) {
+function action_result(target, success, message) {
+	return {
+		iface: target.iface,
+		dev: target.dev || '',
+		ip: target.ip || '',
+		success: success,
+		message: message
+	};
+}
+
+function do_login(conf, portal, target) {
 	let dev = target.dev;
 	let iface = target.iface;
-	let ip = iface_ip(dev);
+	if (dev == null) {
+		logmsg('ERR', sprintf('%s 未找到对应设备，跳过', iface));
+		return action_result(target, false, 'no_device');
+	}
+	let ip = target.ip;
 	if (ip == null) {
 		logmsg('ERR', sprintf('%s(%s) 没有 IPv4 地址，跳过', iface, dev));
-		return false;
+		return action_result(target, false, 'no_ipv4');
 	}
-	let username = conf.USERNAME + nz(conf.DOMAIN, '');
-	let password = conf.PASSWORD;
-	let acid = nz(conf.AC_ID, '1');
-	let portal = portal_url(conf);
+	let username = conf.username + nz(conf.domain, '');
+	let password = conf.password;
+	let acid = nz(conf.ac_id, '1');
 
 	let challenge = get_challenge(dev, ip, username, portal);
 	if (challenge == null) {
 		logmsg('ERR', sprintf('%s 获取 challenge 失败（网络不通或被拦截）', iface));
-		return false;
+		return action_result(target, false, 'get_challenge_failed');
 	}
 
 	let hmd5 = hmac_md5_hex(challenge, password);
@@ -560,7 +817,7 @@ function do_login(conf, target) {
 
 	if (resp == null) {
 		logmsg('ERR', sprintf('%s 登录请求无响应', iface));
-		return false;
+		return action_result(target, false, 'request_failed');
 	}
 	let code = '';
 	if (resp.error)
@@ -572,27 +829,33 @@ function do_login(conf, target) {
 		suc = resp.suc_msg;
 	if (code == 'ok' || suc == 'login_ok') {
 		logmsg('OK', sprintf('%s (%s) 登录成功', iface, ip));
-		return true;
+		return action_result(target, true, 'login_ok');
 	}
 	if (code == 'ip_already_online_error' || resp.error_msg == 'ip_already_online_error' ||
 	    resp.ecode == 'E2620' || index(nz(resp.error_msg, ''), 'already online') >= 0) {
 		logmsg('OK', sprintf('%s (%s) 已在线', iface, ip));
-		return true;
+		return action_result(target, true, 'already_online');
 	}
+	let err_detail = '' + nz(resp.error_msg, nz(code, nz(resp.ecode, 'login_failed')));
 	logmsg('ERR', sprintf('%s 登录失败: error=%s ecode=%s msg=%s',
 		iface, code, nz(resp.ecode, ''), nz(resp.error_msg, '')));
-	return false;
+	return action_result(target, false, err_detail);
 }
 
-function do_logout(conf, target) {
+function do_logout(conf, portal, target) {
 	let dev = target.dev;
 	let iface = target.iface;
-	let ip = iface_ip(dev);
-	if (ip == null)
-		return false;
-	let username = conf.USERNAME + nz(conf.DOMAIN, '');
-	let acid = nz(conf.AC_ID, '1');
-	let portal = portal_url(conf);
+	if (dev == null) {
+		logmsg('ERR', sprintf('%s 未找到对应设备，跳过', iface));
+		return action_result(target, false, 'no_device');
+	}
+	let ip = target.ip;
+	if (ip == null) {
+		logmsg('ERR', sprintf('%s(%s) 没有 IPv4 地址，跳过', iface, dev));
+		return action_result(target, false, 'no_ipv4');
+	}
+	let username = conf.username + nz(conf.domain, '');
+	let acid = nz(conf.ac_id, '1');
 
 	let resp = unwrap_jsonp(http_get(dev, portal + '/cgi-bin/srun_portal', {
 		callback: 'cb',
@@ -603,39 +866,122 @@ function do_logout(conf, target) {
 	}));
 	if (resp == null) {
 		logmsg('ERR', sprintf('%s 注销请求无响应', iface));
-		return false;
+		return action_result(target, false, 'request_failed');
 	}
 	if (resp.error == 'ok' || resp.suc_msg == 'logout_ok') {
 		logmsg('OK', sprintf('%s (%s) 注销成功', iface, ip));
-		return true;
+		return action_result(target, true, 'logout_ok');
 	}
-	logmsg('WARN', sprintf('%s 注销返回: %s', iface, nz(resp.error, nz(resp.ecode, 'unknown'))));
+	let msg = '' + nz(resp.error, nz(resp.ecode, 'logout_failed'));
+	logmsg('WARN', sprintf('%s 注销返回: %s', iface, msg));
+	return action_result(target, false, msg);
+}
+
+function status_log(level, msg) {
+	if (JSON_MODE)
+		dbg(msg);
+	else
+		logmsg(level, msg);
+}
+
+function do_status(portal, target) {
+	let dev = target.dev;
+	let iface = target.iface;
+	let item = {
+		iface: iface,
+		dev: dev || '',
+		ip: target.ip || '',
+		up: target.up,
+		online: false,
+		bytes: null,
+		online_devices: null,
+		error: ''
+	};
+	if (dev == null) {
+		status_log('WARN', sprintf('%s 未找到对应设备', iface));
+		item.error = 'no_device';
+		return item;
+	}
+	if (target.ip == null) {
+		status_log('WARN', sprintf('%s(%s) 无 IPv4 地址', iface, dev));
+		item.error = 'no_ipv4';
+		return item;
+	}
+	let r = unwrap_jsonp(http_get(dev, portal + '/cgi-bin/rad_user_info', { callback: 'cb' }));
+	if (r == null) {
+		status_log('WARN', sprintf('%s (%s) 查询失败/未认证', iface, target.ip));
+		item.error = 'query_failed';
+		return item;
+	}
+	if (r.error == 'ok') {
+		let bytes = (r.all_bytes != null) ? r.all_bytes : ((r.sum_bytes != null) ? r.sum_bytes : null);
+		let devices = (r.online_device_total != null) ? r.online_device_total : null;
+		status_log('INFO', sprintf('%s (%s) 在线  流量=%s  在线设备=%s',
+			iface, target.ip, bytes != null ? bytes : '?', devices != null ? devices : '?'));
+		item.online = true;
+		item.bytes = bytes;
+		item.online_devices = devices;
+		return item;
+	}
+	let err = '' + nz(r.error, 'offline');
+	status_log('WARN', sprintf('%s (%s) 未在线 (%s)', iface, target.ip, err));
+	item.error = err;
+	return item;
+}
+
+function is_online(portal, target) {
+	if (target.dev == null || target.ip == null)
+		return false;
+	let r = unwrap_jsonp(http_get(target.dev, portal + '/cgi-bin/rad_user_info', { callback: 'cb' }));
+	if (r != null && r.error == 'ok')
+		return true;
+	dbg(sprintf('%s (%s) 未在线', target.iface, target.ip));
 	return false;
 }
 
-function do_status(conf, target) {
-	let dev = target.dev;
-	let iface = target.iface;
-	let ip = iface_ip(dev);
-	if (ip == null) {
-		logmsg('WARN', sprintf('%s(%s) 无 IPv4 地址', iface, dev));
-		return false;
+function verify_online(portal, target, tries) {
+	for (let i = 0; i < tries; i++) {
+		sleep(2000);
+		if (is_online(portal, target))
+			return true;
+		dbg(sprintf('%s 第 %d 次在线确认未通过', target.iface, i + 1));
 	}
-	let portal = portal_url(conf);
-	let r = unwrap_jsonp(http_get(dev, portal + '/cgi-bin/rad_user_info', { callback: 'cb' }));
-	if (r == null) {
-		logmsg('WARN', sprintf('%s (%s) 查询失败/未认证', iface, ip));
-		return false;
+	return false;
+}
+
+function wait_offline(portal, target, tries) {
+	for (let i = 0; i < tries; i++) {
+		sleep(2000);
+		if (!is_online(portal, target))
+			return true;
 	}
-	if (r.error == 'ok') {
-		let bytes = (r.all_bytes != null) ? r.all_bytes : ((r.sum_bytes != null) ? r.sum_bytes : '?');
-		logmsg('INFO', sprintf('%s (%s) 在线  流量=%s  在线设备=%s',
-			iface, ip, bytes, nz(r.online_device_total, '?')));
-		return true;
-	} else {
-		logmsg('WARN', sprintf('%s (%s) 未在线 (%s)', iface, ip, r.error));
-		return false;
+	return false;
+}
+
+function do_reauth(conf, portal, target) {
+	if (target.dev == null) {
+		logmsg('ERR', sprintf('%s 未找到对应设备，跳过', target.iface));
+		return action_result(target, false, 'no_device');
 	}
+	if (target.ip == null) {
+		logmsg('ERR', sprintf('%s(%s) 没有 IPv4 地址，跳过', target.iface, target.dev));
+		return action_result(target, false, 'no_ipv4');
+	}
+	do_logout(conf, portal, target);
+	wait_offline(portal, target, 4);
+	let last_msg = 'reauth_failed';
+	for (let attempt = 0; attempt < 2; attempt++) {
+		let res = do_login(conf, portal, target);
+		if (res.success && verify_online(portal, target, 5)) {
+			logmsg('OK', sprintf('%s 重认证完成并确认在线', target.iface));
+			return action_result(target, true, 'reauth_ok');
+		}
+		last_msg = res.success ? 'verify_online_failed' : res.message;
+		if (attempt == 0)
+			sleep(2000);
+	}
+	logmsg('ERR', sprintf('%s 重认证后仍未确认在线', target.iface));
+	return action_result(target, false, last_msg);
 }
 
 // ---------------------------------------------------------------- 主程序
@@ -650,89 +996,46 @@ const HELP_TEXT = join('\n', [
 	'  login  [线路]   登录；不带线路时依次登录全部线路（默认）',
 	'  logout [线路]   注销；不带线路时依次注销全部线路',
 	'  reauth [线路]   重新认证：逐条 注销 → 登录 → 确认在线 后才处理下一条',
-	'  check  [线路]   仅在掉线时补登录（推荐放 cron）',
+	'  check  [线路]   仅在掉线时补登录',
 	'  status [线路]   查看在线状态（无需账号密码）',
 	'  routing         仅重建门户分流路由（hotplug 调用，无需账号密码）',
 	'',
 	'选项:',
 	'  -h, --help      显示本帮助',
 	'  -v, --verbose   输出调试日志',
+	'  -j, --json      以 JSON 格式输出结果到标准输出',
 	'',
 	'线路:',
-	'  wan / wanb / wanc（对应配置 TARGETS 里的逻辑名）',
+	'  OpenWrt 逻辑接口名（对应 UCI educnt.main.interface，如 wan / wan1 / wan2）',
 	'',
 	'示例:',
-	'  educnt                 登录全部三条线路',
-	'  educnt reauth          三条线路逐条重认证（确认一条再下一条）',
-	'  educnt reauth wanb     只重认证 wanb',
+	'  educnt                 登录全部配置线路',
+	'  educnt reauth          逐条重认证全部线路',
+	'  educnt reauth wan1     只重认证 wan1',
 	'  educnt check           掉线才登录',
-	'  educnt status          查看状态',
+	'  educnt --json status   以 JSON 查看状态',
 	'',
-	'配置: ' + CONF_PATH + '    日志: ' + LOG_PATH
+	'配置: /etc/config/educnt    日志: ' + LOG_PATH
 ]);
 
-function do_check(conf, target) {
-	let dev = target.dev;
-	let ip = iface_ip(dev);
-	if (ip == null)
-		return false;
-	let portal = portal_url(conf);
-	let r = unwrap_jsonp(http_get(dev, portal + '/cgi-bin/rad_user_info', { callback: 'cb' }));
-	if (r != null && r.error == 'ok')
-		return true;
-	dbg(sprintf('%s (%s) 未在线，准备登录', target.iface, ip));
-	return false;
-}
-
-function verify_online(conf, target, tries) {
-	for (let i = 0; i < tries; i++) {
-		sleep(2000);
-		if (do_check(conf, target))
-			return true;
-		dbg(sprintf('%s 第 %d 次在线确认未通过', target.iface, i + 1));
-	}
-	return false;
-}
-
-function wait_offline(conf, target, tries) {
-	for (let i = 0; i < tries; i++) {
-		sleep(2000);
-		if (!do_check(conf, target))
-			return true;
-	}
-	return false;
-}
-
-function do_reauth(conf, target) {
-	do_logout(conf, target);
-	wait_offline(conf, target, 4);
-	for (let attempt = 0; attempt < 2; attempt++) {
-		if (do_login(conf, target) && verify_online(conf, target, 5)) {
-			logmsg('OK', sprintf('%s 重认证完成并确认在线', target.iface));
-			return true;
+function fail_early(action, conf, portal, code, msg) {
+	logmsg('ERR', msg);
+	if (JSON_MODE) {
+		if (action == 'status') {
+			emit_json({
+				configured: conf ? conf.configured : false,
+				enabled: conf ? conf.enabled : false,
+				portal: portal || (conf ? conf.portal : DEFAULT_PORTAL),
+				items: [],
+				error: code
+			});
+		} else if (action == 'routing') {
+			emit_json({ action: 'routing', ok: false, error: code });
+		} else {
+			emit_json({ action: action, ok: 0, fail: 1, items: [], error: code });
 		}
-		sleep(2000);
 	}
-	logmsg('ERR', sprintf('%s 重认证后仍未确认在线', target.iface));
-	return false;
-}
-
-function parse_targets(conf) {
-	// TARGETS="wan:wan wanb:vwanb wanc:vwanc"  (逻辑名:设备名)
-	let spec = nz(conf.TARGETS, 'wan:wan wanb:vwanb wanc:vwanc');
-	let out = [];
-	let items = split(trim(spec), ' ');
-	for (let i = 0; i < length(items); i++) {
-		let item = items[i];
-		if (item == '')
-			continue;
-		let pos = index(item, ':');
-		if (pos < 0)
-			push(out, { iface: item, dev: item });
-		else
-			push(out, { iface: substr(item, 0, pos), dev: substr(item, pos + 1) });
-	}
-	return out;
+	exit(2);
 }
 
 function main() {
@@ -740,12 +1043,22 @@ function main() {
 	let want_help = false;
 	for (let i = 0; i < length(ARGV); i++) {
 		let a = ARGV[i];
-		if (a == '-h' || a == '--help' || a == 'help')
+		if (a == '-h' || a == '--help' || a == 'help') {
 			want_help = true;
-		else if (a == '-v' || a == '--verbose')
+		} else if (a == '-v' || a == '--verbose') {
 			DEBUG = true;
-		else
+		} else if (a == '-j' || a == '--json') {
+			JSON_MODE = true;
+		} else if (substr(a, 0, 1) == '-') {
+			warn(sprintf('未知选项: %s\n', a));
+			if (JSON_MODE)
+				emit_json({ action: 'error', ok: 0, fail: 1, items: [], error: 'unknown_option' });
+			else
+				print(HELP_TEXT, '\n');
+			exit(2);
+		} else {
 			push(argv, a);
+		}
 	}
 
 	if (want_help) {
@@ -767,65 +1080,110 @@ function main() {
 			valid = true;
 	}
 	if (!valid) {
-		warn(sprintf("未知操作: %s\n\n", action));
-		print(HELP_TEXT, '\n');
+		warn(sprintf('未知操作: %s\n', action));
+		if (JSON_MODE)
+			emit_json({ action: action, ok: 0, fail: 1, items: [], error: 'unknown_action' });
+		else
+			print(HELP_TEXT, '\n');
 		exit(2);
 	}
 
 	let conf = load_conf();
-	let need_cred = (action != 'status' && action != 'routing');
-	if (need_cred && (!conf.USERNAME || !conf.PASSWORD)) {
-		logmsg('ERR', '配置缺少 USERNAME / PASSWORD，请先运行 educnt-setup');
-		exit(2);
-	}
+	let portal = normalize_portal(conf.portal);
+	if (portal == null)
+		fail_early(action, conf, conf.portal, 'invalid_portal', 'portal 必须是以 https:// 开头的合法地址');
 
-	let all = parse_targets(conf);
-	ensure_routing(all, portal_url(conf));
+	let need_cred = (action != 'status' && action != 'routing');
+	if (need_cred && !conf.configured)
+		fail_early(action, conf, portal, 'missing_credentials', '配置缺少 username / password，请通过 LuCI 或 educnt-setup 配置');
+
+	let mutating = (action == 'login' || action == 'logout' || action == 'reauth' || action == 'check');
+	let auth_lock = mutating ? acquire_lock(AUTH_LOCK_PATH) : null;
+
+	let all = resolve_targets(conf.interfaces);
+	ensure_routing(all, portal);
 	if (action == 'routing') {
 		logmsg('INFO', '门户路由规则已重建');
+		if (JSON_MODE)
+			emit_json({ action: 'routing', ok: true });
 		exit(0);
 	}
+
 	let targets = [];
 	for (let i = 0; i < length(all); i++) {
 		if (only == null || all[i].iface == only)
 			push(targets, all[i]);
 	}
 	if (length(targets) == 0) {
-		logmsg('ERR', '没有匹配的线路: ' + nz(only, '(空)'));
-		exit(2);
+		release_lock(auth_lock);
+		fail_early(action, conf, portal, 'unknown_interface', '没有匹配的线路: ' + nz(only, '(空)'));
 	}
 
+	let items = [];
 	let ok = 0, fail = 0;
 	for (let i = 0; i < length(targets); i++) {
 		let t = targets[i];
-		let r = false;
+		let did_mutate = false;
 		if (action == 'status') {
-			r = do_status(conf, t);
-		} else if (action == 'logout') {
-			r = do_logout(conf, t);
-		} else if (action == 'reauth') {
-			r = do_reauth(conf, t);
-		} else if (action == 'login') {
-			r = do_login(conf, t);
-		} else if (action == 'check') {
-			let online = do_check(conf, t);
-			r = online;
-			if (!online)
-				r = do_login(conf, t);
+			let res = do_status(portal, t);
+			push(items, res);
+			if (res.online) ok++; else fail++;
 		} else {
-			logmsg('ERR', '未知操作: ' + action);
-			exit(2);
+			let res = null;
+			if (action == 'logout') {
+				res = do_logout(conf, portal, t);
+				did_mutate = true;
+			} else if (action == 'reauth') {
+				res = do_reauth(conf, portal, t);
+				did_mutate = true;
+			} else if (action == 'login') {
+				res = do_login(conf, portal, t);
+				did_mutate = true;
+			} else if (action == 'check') {
+				if (t.dev == null) {
+					logmsg('ERR', sprintf('%s 未找到对应设备，跳过', t.iface));
+					res = action_result(t, false, 'no_device');
+				} else if (t.ip == null) {
+					logmsg('ERR', sprintf('%s(%s) 没有 IPv4 地址，跳过', t.iface, t.dev));
+					res = action_result(t, false, 'no_ipv4');
+				} else if (is_online(portal, t)) {
+					res = action_result(t, true, 'already_online');
+				} else {
+					res = do_login(conf, portal, t);
+					did_mutate = true;
+				}
+			}
+			push(items, res);
+			if (res && res.success) ok++; else fail++;
 		}
-		if (r) ok++; else fail++;
-		if (i + 1 < length(targets))
+		if (did_mutate && i + 1 < length(targets))
 			sleep(2000);
 	}
 
+	release_lock(auth_lock);
+
 	if (action != 'status')
 		logmsg('INFO', sprintf('完成: 成功 %d，失败 %d', ok, fail));
-	if (fail > 0)
-		exit(1);
-	exit(0);
+
+	if (JSON_MODE) {
+		if (action == 'status') {
+			emit_json({
+				configured: conf.configured,
+				enabled: conf.enabled,
+				portal: portal,
+				items: items
+			});
+		} else {
+			emit_json({
+				action: action,
+				ok: ok,
+				fail: fail,
+				items: items
+			});
+		}
+	}
+
+	exit(fail > 0 ? 1 : 0);
 }
 
 main();

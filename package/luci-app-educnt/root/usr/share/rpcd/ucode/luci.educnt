@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: MIT
+// rpcd ucode backend for luci-app-educnt
+
+'use strict';
+
+import { access, chmod, error, lstat, open, popen } from 'fs';
+import { connect } from 'ubus';
+
+const EDUCNT_BIN = '/usr/bin/educnt';
+const INIT_SCRIPT = '/etc/init.d/educnt';
+const UCI_CONF = '/etc/config/educnt';
+const LOG_PATH = '/tmp/educnt.log';
+const MAX_LOG_READ_BYTES = 262144;
+
+const ACTION_OPS = {
+	login: 'login',
+	logout: 'logout',
+	reauth: 'reauth',
+	check: 'check',
+	routing: 'routing'
+};
+
+// Keep ubus handle persistent outside call handlers to avoid premature GC.
+const ubus = connect();
+
+function valid_iface(iface) {
+	return (type(iface) == 'string' &&
+		length(iface) > 0 &&
+		length(iface) <= 64 &&
+		match(iface, /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) != null);
+}
+
+function get_service_status() {
+	let running = false;
+	let pid = null;
+
+	if (ubus) {
+		try {
+			const res = ubus.call('service', 'list', { name: 'educnt' });
+			const instances = res?.educnt?.instances;
+			if (type(instances) == 'object') {
+				for (let name, inst in instances) {
+					if (inst?.running) {
+						running = true;
+						if (inst.pid != null)
+							pid = inst.pid;
+						break;
+					}
+				}
+			}
+		} catch (e) { }
+	}
+
+	return { running, pid };
+}
+
+function run_educnt_json(safe_op, safe_iface) {
+	if (!access(EDUCNT_BIN, 'x'))
+		return { ok: false, error: 'educnt binary not found' };
+
+	const cmd = safe_iface
+		? sprintf("%s --json %s '%s' 2>/dev/null", EDUCNT_BIN, safe_op, safe_iface)
+		: sprintf('%s --json %s 2>/dev/null', EDUCNT_BIN, safe_op);
+
+	const p = popen(cmd);
+	if (!p)
+		return { ok: false, error: error() || 'Failed to execute educnt' };
+
+	const raw = p.read('all');
+	const rc = p.close();
+
+	if (raw == null || trim(raw) == '')
+		return { ok: false, exit_code: rc, error: 'Empty response from educnt' };
+
+	try {
+		const parsed = json(raw);
+		if (type(parsed) == 'object')
+			return { ok: true, exit_code: rc, data: parsed };
+	} catch (e) { }
+
+	return {
+		ok: false,
+		exit_code: rc,
+		error: 'Invalid JSON response from educnt'
+	};
+}
+
+const methods = {
+	status: {
+		call: function() {
+			const service = get_service_status();
+			const res = run_educnt_json('status', null);
+
+			if (!res.ok) {
+				return {
+					configured: false,
+					enabled: false,
+					portal: '',
+					items: [],
+					service,
+					error: res.error
+				};
+			}
+
+			const out = res.data;
+			out.service = service;
+			return out;
+		}
+	},
+
+	action: {
+		args: { op: 'string', iface: 'string' },
+		call: function(req) {
+			const raw_op = req.args?.op;
+			const safe_op = (type(raw_op) == 'string') ? ACTION_OPS[raw_op] : null;
+			if (!safe_op)
+				return { ok: 0, fail: 1, items: [], error: 'Invalid operation' };
+
+			const raw_iface = req.args?.iface;
+			let safe_iface = null;
+			if (raw_iface != null && raw_iface !== '') {
+				if (!valid_iface(raw_iface))
+					return { action: safe_op, ok: 0, fail: 1, items: [], error: 'Invalid interface name' };
+				safe_iface = raw_iface;
+			}
+
+			const res = run_educnt_json(safe_op, safe_iface);
+			if (!res.ok) {
+				return {
+					action: safe_op,
+					ok: 0,
+					fail: 1,
+					items: [],
+					error: res.error
+				};
+			}
+
+			return res.data;
+		}
+	},
+
+	apply: {
+		call: function() {
+			const st = lstat(UCI_CONF);
+			if (st && st.type == 'file')
+				chmod(UCI_CONF, 384);
+
+			if (!access(INIT_SCRIPT, 'x'))
+				return { ok: false, error: 'Init script not found' };
+
+			const rc = system([INIT_SCRIPT, 'restart']);
+			return { ok: (rc == 0), exit_code: rc };
+		}
+	},
+
+	log: {
+		args: { lines: 200 },
+		call: function(req) {
+			let limit = +req.args?.lines;
+			if (!limit || limit < 1)
+				limit = 200;
+			else if (limit > 1000)
+				limit = 1000;
+
+			const st = lstat(LOG_PATH);
+			if (!st)
+				return { exists: false, lines: 0, size: 0, log: '' };
+
+			if (st.type != 'file')
+				return { exists: false, lines: 0, size: 0, log: '', error: 'Refusing to read non-regular log file' };
+
+			const fd = open(LOG_PATH, 'r');
+			if (!fd)
+				return { exists: true, lines: 0, size: st.size, log: '', error: error() || 'Failed to open log file' };
+
+			if (st.size > MAX_LOG_READ_BYTES) {
+				fd.seek(st.size - MAX_LOG_READ_BYTES, 0);
+				fd.read('line');
+			}
+
+			const content = fd.read('all') || '';
+			fd.close();
+
+			let parts = split(content, '\n');
+			if (length(parts) > 0 && parts[length(parts) - 1] == '')
+				pop(parts);
+
+			const start = (length(parts) > limit) ? (length(parts) - limit) : 0;
+			const tail = slice(parts, start);
+
+			return {
+				exists: true,
+				lines: length(tail),
+				size: st.size,
+				log: join('\n', tail)
+			};
+		}
+	},
+
+	clear_log: {
+		call: function() {
+			const st = lstat(LOG_PATH);
+			if (st && st.type != 'file')
+				return { ok: false, error: 'Refusing to modify non-regular log file' };
+
+			const fd = open(LOG_PATH, 'w', 384);
+			if (!fd)
+				return { ok: false, error: error() || 'Failed to clear log file' };
+
+			fd.close();
+			chmod(LOG_PATH, 384);
+
+			return { ok: true };
+		}
+	}
+};
+
+return { 'luci.educnt': methods };

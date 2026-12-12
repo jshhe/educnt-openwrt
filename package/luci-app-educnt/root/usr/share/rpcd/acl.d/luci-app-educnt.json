@@ -1,0 +1,22 @@
+{
+	"luci-app-educnt": {
+		"description": "Grant access to Campus Auth (educnt)",
+		"read": {
+			"ubus": {
+				"luci.educnt": [ "status", "log" ],
+				"luci-rpc": [ "getBoardJSON", "getNetworkDevices" ],
+				"network": [ "get_proto_handlers" ],
+				"network.device": [ "status" ],
+				"network.interface": [ "dump" ]
+			},
+			"uci": [ "educnt", "firewall", "network" ]
+		},
+		"write": {
+			"ubus": {
+				"luci.educnt": [ "action", "apply", "clear_log" ],
+				"uci": [ "commit" ]
+			},
+			"uci": [ "educnt" ]
+		}
+	}
+}

@@ -1,0 +1,362 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: luci-app-educnt 2.0.0\n"
+"PO-Revision-Date: 2026-12-12 00:00+0800\n"
+"Last-Translator: jshhe\n"
+"Language-Team: Chinese (Simplified)\n"
+"Language: zh_Hans\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+msgid "1. Account & Portal"
+msgstr "1. 账号与认证门户"
+
+msgid "2. Authentication Interfaces"
+msgstr "2. 认证接口"
+
+msgid "24-hour time format, e.g. 04:30."
+msgstr "24 小时制时间，例如 04:30。"
+
+msgid "3. Keepalive & Scheduled Re-auth"
+msgstr "3. 保活与定时重认证"
+
+msgid "AC ID"
+msgstr "AC ID"
+
+msgid "Action failed: %s"
+msgstr "操作失败：%s"
+
+msgid "Actions"
+msgstr "操作"
+
+msgid "Already online"
+msgstr "已在线"
+
+msgid "Authentication Log"
+msgstr "认证日志"
+
+msgid "Authentication test failed: %s"
+msgstr "认证测试失败：%s"
+
+msgid "Auto-auth on Interface Events"
+msgstr "接口事件自动重认证"
+
+msgid "Automatically check and authenticate on interface up (ifup) and mwan3 disconnect events."
+msgstr "当接口上线（ifup）或 mwan3 检测到断线（disconnected）时自动检查并重认证。"
+
+msgid "Campus Auth"
+msgstr "校园网认证"
+
+msgid "Campus Auth Setup Wizard"
+msgstr "校园网认证配置向导"
+
+msgid "Campus Auth is not configured yet."
+msgstr "校园网认证尚未配置。"
+
+msgid "Campus network (SRUN) multi-WAN authentication and keepalive management."
+msgstr "校园网（深澜 SRUN）多 WAN 认证与保活管理。"
+
+msgid "Campus network account (student or staff ID)."
+msgstr "校园网账号（学号或工号）。"
+
+msgid "Campus network account password. Stored with mode 600 permissions."
+msgstr "校园网密码，将以 600 权限安全保存。"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Check All"
+msgstr "检查并登录全部"
+
+msgid "Check Interval (minutes)"
+msgstr "定时检查间隔（分钟）"
+
+msgid "Clear Log"
+msgstr "清空日志"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Configuration saved and applied, but authentication failed (%d failed). Check credentials or portal reachability."
+msgstr "配置已保存并应用，但认证失败（%d 个接口失败）。请检查账号密码或认证门户连通性。"
+
+msgid "Configuration saved and applied."
+msgstr "配置已保存并应用。"
+
+msgid "Configuration saved and applied. %d succeeded, %d failed."
+msgstr "配置已保存并应用。成功 %d 个，失败 %d 个。"
+
+msgid "Configuration saved and applied. All %d interface(s) are authenticated."
+msgstr "配置已保存并应用。全部 %d 个接口认证成功。"
+
+msgid "Configuration saved, but service reload failed: %s"
+msgstr "配置已保存，但服务重载失败：%s"
+
+msgid "Configure your campus network account, authentication interfaces, and keepalive schedule in one step. Network, firewall, and mwan3 settings will not be modified."
+msgstr "一步完成校园网账号、认证接口和保活策略配置。不会修改任何网络、防火墙或 mwan3 配置。"
+
+msgid "Credentials not configured"
+msgstr "尚未配置账号和密码"
+
+msgid "Daily Re-auth Time (HH:MM)"
+msgstr "每日重认证时间（HH:MM）"
+
+msgid "Daily Scheduled Re-auth"
+msgstr "每日定时重认证"
+
+msgid "Device"
+msgstr "设备"
+
+msgid "Device not found"
+msgstr "未找到设备"
+
+msgid "Domain Suffix"
+msgstr "运营商后缀"
+
+msgid "Enable"
+msgstr "启用"
+
+msgid "Enable Keepalive Daemon"
+msgstr "启用保活守护进程"
+
+msgid "Enable campus network authentication service and interface event triggers."
+msgstr "启用校园网认证服务与接口事件自动触发。"
+
+msgid "Enter a valid 24-hour time in HH:MM format (e.g. 04:30)."
+msgstr "请输入有效的 24 小时制时间（HH:MM），例如 04:30。"
+
+msgid "Expand to load recent logs."
+msgstr "展开以加载最近日志。"
+
+msgid "Failed"
+msgstr "失败"
+
+msgid "Failed to apply configuration: %s"
+msgstr "应用配置失败：%s"
+
+msgid "Failed to clear log: %s"
+msgstr "清空日志失败：%s"
+
+msgid "Failed to get portal challenge"
+msgstr "获取认证挑战失败"
+
+msgid "Failed to read log: %s"
+msgstr "读取日志失败：%s"
+
+msgid "Failure Retry Count"
+msgstr "失败重试次数"
+
+msgid "General"
+msgstr "常规设置"
+
+msgid "Grant access to Campus Auth (educnt)"
+msgstr "允许访问校园网认证（educnt）"
+
+msgid "IPv4"
+msgstr "IPv4 地址"
+
+msgid "Interface"
+msgstr "接口"
+
+msgid "Interfaces"
+msgstr "认证接口"
+
+msgid "Interval between periodic connectivity checks. Set to 0 to disable periodic checks."
+msgstr "后台定期检测在线状态的间隔时间。设为 0 可关闭定期检测。"
+
+msgid "Invalid portal URL (must start with https://)"
+msgstr "无效的认证门户地址（必须以 https:// 开头）"
+
+msgid "Keepalive"
+msgstr "保活设置"
+
+msgid "Keepalive Daemon: Not Running"
+msgstr "保活守护进程：未运行"
+
+msgid "Keepalive Daemon: Running"
+msgstr "保活守护进程：运行中"
+
+msgid "Keepalive Daemon: Running (PID %d)"
+msgstr "保活守护进程：运行中（PID %d）"
+
+msgid "Keepalive Daemon: Stopped"
+msgstr "保活守护进程：已停止"
+
+msgid "Launch Setup Wizard"
+msgstr "启动配置向导"
+
+msgid "Link Down"
+msgstr "链路断开"
+
+msgid "Log cleared."
+msgstr "日志已清空。"
+
+msgid "Log is empty."
+msgstr "日志为空。"
+
+msgid "Logged out"
+msgstr "已注销"
+
+msgid "Login"
+msgstr "登录"
+
+msgid "Login failed"
+msgstr "登录失败"
+
+msgid "Login successful"
+msgstr "登录成功"
+
+msgid "Logout"
+msgstr "注销"
+
+msgid "Logout failed"
+msgstr "注销失败"
+
+msgid "Maximum consecutive login retry attempts when an interface is detected offline."
+msgstr "检测到接口离线时的最大连续重试登录次数。"
+
+msgid "Message"
+msgstr "详情"
+
+msgid "No IPv4 address"
+msgstr "无 IPv4 地址"
+
+msgid "No interfaces configured yet. Click Setup Wizard to configure."
+msgstr "尚未配置认证接口，请点击“配置向导”进行设置。"
+
+msgid "No matching interface configured"
+msgstr "未找到匹配的已配置接口"
+
+msgid "No response from backend."
+msgstr "后端无响应。"
+
+msgid "Not logged in"
+msgstr "尚未登录"
+
+msgid "Offline"
+msgstr "离线"
+
+msgid "Online"
+msgstr "在线"
+
+msgid "Online Devices"
+msgstr "在线终端数"
+
+msgid "Online verification failed"
+msgstr "在线状态确认失败"
+
+msgid "Operation completed."
+msgstr "操作已完成。"
+
+msgid "Optional carrier suffix appended to username (leave empty if unused)."
+msgstr "可选，附加在账号后的运营商域名后缀（不需要则留空）。"
+
+msgid "Password"
+msgstr "密码"
+
+msgid "Password is required when authentication is enabled."
+msgstr "启用认证时必须填写密码。"
+
+msgid "Please select at least one interface."
+msgstr "请至少选择一个认证接口。"
+
+msgid "Portal AC ID parameter (usually 1)."
+msgstr "认证门户的 AC ID 参数（通常为 1）。"
+
+msgid "Portal URL"
+msgstr "认证门户地址"
+
+msgid "Portal URL is required."
+msgstr "必须填写认证门户地址。"
+
+msgid "Portal URL must start with https:// and contain a valid host."
+msgstr "认证门户地址必须以 https:// 开头并包含有效主机名。"
+
+msgid "Portal request failed"
+msgstr "门户请求失败"
+
+msgid "Portal: %s"
+msgstr "认证门户：%s"
+
+msgid "Proactively logout and re-login once daily to avoid session timeouts."
+msgstr "每日定时主动注销并重新登录一次，防止会话异常掉线。"
+
+msgid "Re-authentication failed"
+msgstr "重认证失败"
+
+msgid "Re-authentication successful"
+msgstr "重认证成功"
+
+msgid "Reauth"
+msgstr "重认证"
+
+msgid "Reauth All"
+msgstr "全部重认证"
+
+msgid "Refresh"
+msgstr "刷新"
+
+msgid "Refresh Log"
+msgstr "刷新日志"
+
+msgid "Result"
+msgstr "结果"
+
+msgid "Run background keepalive daemon for periodic connectivity checks and scheduled re-authentication."
+msgstr "运行后台保活守护进程，用于定期检测在线状态与每日定时重认证。"
+
+msgid "SRUN portal HTTPS address."
+msgstr "深澜（SRUN）校园网认证门户的 HTTPS 地址。"
+
+msgid "Save & Test Login"
+msgstr "保存并测试登录"
+
+msgid "Saving configuration and reloading service…"
+msgstr "正在保存配置并重载服务…"
+
+msgid "Select WAN interfaces to authenticate. Network, firewall, and mwan3 configurations are never modified."
+msgstr "选择需要校园网认证的 WAN 接口。本插件不会修改任何网络、防火墙或 mwan3 配置。"
+
+msgid "Setup Wizard"
+msgstr "配置向导"
+
+msgid "Status"
+msgstr "状态"
+
+msgid "Status query failed"
+msgstr "状态查询失败"
+
+msgid "Status unavailable: %s"
+msgstr "无法获取状态：%s"
+
+msgid "Student or staff ID"
+msgstr "学号或工号"
+
+msgid "Success"
+msgstr "成功"
+
+msgid "Testing campus network authentication…"
+msgstr "正在测试校园网认证…"
+
+msgid "Traffic"
+msgstr "已用流量"
+
+msgid "Unknown error"
+msgstr "未知错误"
+
+msgid "Unknown operation"
+msgstr "未知操作"
+
+msgid "Use the Setup Wizard to enter your account, choose WAN interfaces, and enable keepalive."
+msgstr "使用配置向导填写账号、选择需要认证的 WAN 接口并开启保活功能。"
+
+msgid "Username"
+msgstr "账号"
+
+msgid "Username is required when authentication is enabled."
+msgstr "启用认证时必须填写账号。"
+
+msgid "Validating settings…"
+msgstr "正在校验配置…"

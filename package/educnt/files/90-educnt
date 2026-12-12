@@ -1,13 +1,112 @@
 #!/bin/sh
-# mwan3 / netifd 每次拉起 WAN 后会重建 ipset 与策略路由，
-# 这里重新建立 educnt 需要的“门户流量按源 IP 分流”规则。
+# 监听 netifd (ifup) 与 mwan3track (connected / disconnected) 的 iface 热插拔事件：
+# - 重建门户源地址分流路由（不修改 mwan3 / network / firewall 配置）
+# - 启用自动认证与 hotplug_check 时，以非阻塞防抖方式补登
 
-[ "$ACTION" = "ifup" ] || exit 0
+[ -x /usr/bin/educnt ] || exit 0
+[ -n "$INTERFACE" ] || exit 0
 
 case "$INTERFACE" in
-wan|wanb|wanc|wan6|wanb6|wanc6)
-	[ -x /usr/bin/educnt ] && /usr/bin/educnt routing >/dev/null 2>&1
+[A-Za-z0-9]*)
+	case "$INTERFACE" in
+	*[!A-Za-z0-9_.-]*) exit 0 ;;
+	esac
 	;;
+*) exit 0 ;;
 esac
+
+case "$ACTION" in
+ifup|connected|disconnected) ;;
+*) exit 0 ;;
+esac
+
+IFACES=$(uci -q get educnt.main.interface 2>/dev/null)
+[ -n "$IFACES" ] || IFACES="wan"
+
+MATCH_EXACT=0
+MATCH_V6=0
+for iface in $IFACES; do
+	if [ "$INTERFACE" = "$iface" ]; then
+		MATCH_EXACT=1
+		break
+	elif [ "$INTERFACE" = "${iface}6" ] || [ "$INTERFACE" = "${iface}_6" ]; then
+		MATCH_V6=1
+	fi
+done
+
+[ "$MATCH_EXACT" -eq 1 ] || [ "$MATCH_V6" -eq 1 ] || exit 0
+
+# 异步重建门户分流路由（不阻塞 netifd / mwan3track 热插拔队列，内部通过锁串行且幂等）
+( /usr/bin/educnt routing ) </dev/null >/dev/null 2>&1 &
+
+# IPv6 伴随接口与 connected 事件仅刷新路由
+[ "$MATCH_EXACT" -eq 1 ] || exit 0
+[ "$ACTION" = "connected" ] && exit 0
+
+ENABLED=$(uci -q get educnt.main.enabled 2>/dev/null)
+HOTPLUG_CHECK=$(uci -q get educnt.keepalive.hotplug_check 2>/dev/null)
+[ -z "$HOTPLUG_CHECK" ] && HOTPLUG_CHECK="1"
+[ "$ENABLED" = "1" ] && [ "$HOTPLUG_CHECK" = "1" ] || exit 0
+
+USER=$(uci -q get educnt.main.username 2>/dev/null)
+PASS=$(uci -q get educnt.main.password 2>/dev/null)
+[ -n "$USER" ] && [ -n "$PASS" ] || exit 0
+
+# mwan3 disconnected 按接口做 60 秒冷却，防止物理断网时刷屏登录
+if [ "$ACTION" = "disconnected" ]; then
+	COOL_FILE="/tmp/educnt-cool-${INTERFACE}"
+	[ -L "$COOL_FILE" ] && exit 0
+	NOW=$(date +%s)
+	if [ -f "$COOL_FILE" ]; then
+		LAST=$(cat "$COOL_FILE" 2>/dev/null)
+		case "$LAST" in
+		''|*[!0-9]*) LAST=0 ;;
+		esac
+		if [ "$NOW" -ge "$LAST" ] && [ $((NOW - LAST)) -lt 60 ]; then
+			exit 0
+		fi
+	fi
+	printf '%s\n' "$NOW" > "$COOL_FILE"
+fi
+
+PEND_DIR="/tmp/educnt-hotplug.pending.d"
+[ -L "$PEND_DIR" ] && exit 0
+mkdir -p "$PEND_DIR" /var/lock 2>/dev/null || exit 0
+
+if [ "$ACTION" = "disconnected" ]; then
+	: > "$PEND_DIR/$INTERFACE"
+else
+	: > "$PEND_DIR/__ALL__"
+fi
+
+# 非阻塞异步合并（3 秒防抖）：多个 WAN 同时变动时只触发一次补登
+(
+	exec 9>/var/lock/educnt-hotplug.lock
+	flock -n 9 || exit 0
+	while true; do
+		sleep 3 9>&-
+		if [ -f "$PEND_DIR/__ALL__" ]; then
+			rm -f "$PEND_DIR"/* 2>/dev/null
+			/usr/bin/educnt check 9>&- >/dev/null 2>&1
+		else
+			TARGETS=""
+			for f in "$PEND_DIR"/*; do
+				[ -f "$f" ] || continue
+				t=${f##*/}
+				rm -f "$f" 2>/dev/null
+				TARGETS="$TARGETS $t"
+			done
+			[ -n "$TARGETS" ] || break
+			for t in $TARGETS; do
+				/usr/bin/educnt check "$t" 9>&- >/dev/null 2>&1
+			done
+		fi
+		HAS_MORE=0
+		for f in "$PEND_DIR"/*; do
+			[ -f "$f" ] && { HAS_MORE=1; break; }
+		done
+		[ "$HAS_MORE" -eq 1 ] || break
+	done
+) </dev/null >/dev/null 2>&1 &
 
 exit 0
