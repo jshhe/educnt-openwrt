@@ -13,7 +13,9 @@ permissions:
 jobs:
   build:
     name: OpenWrt ${{ matrix.version }}
-    runs-on: ubuntu-latest
+    # ubuntu-26.04 (ubuntu-latest) ships Rust uutils coreutils; the 24.10 SDK
+    # prereq check rejects non-GNU `install`, so pin a GNU coreutils image.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
